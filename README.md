@@ -1,11 +1,3 @@
-# arduino-5unit-tty
-A simple 5unit teletype emulator for the Arduino Mega. This will T/R 5unit baudot at 45-100 baudrates. Taking input from a PC keyboard (PS2 at the mo) and outputting to a Centronics printer and 4x20 LCD.
-
-Code and info generated with Claude AI.
-
-
-
-
 # G0NZO RTTY user guide
 
 _27 December 2026_
@@ -31,8 +23,8 @@ Quick start:
 
 1. Connect the LCD, PS/2 keyboard and Baudot lines. A printer is optional.
 2. Leave the three baud pins open for 50 baud and the stop-bit pins open for 1.5 stop bits.
-3. Power up. The LCD shows `G0NZO RTTY V0.1` and, for 3 seconds, `Out of cheese error`.
-4. Type to transmit. Received text appears as it arrives.
+3. Power up. The LCD shows `G0NZO RTTY V0.1` and `Out of cheese error`.
+4. After 3 seconds, the second line changes to the baud and stop-bit settings. Type to transmit. Received text appears as it arrives.
 
 ## Connections
 
@@ -56,7 +48,7 @@ Quick start:
 | D22–D29 | Printer data 0–7 | DB25 pins 2–9 |
 | D30 | Printer /STROBE | DB25 pin 1 |
 | D31 | Printer BUSY | DB25 pin 11 |
-| D32 | Edit mode | Switch to GND for on |
+| D34 | Edit mode | Switch to GND for on |
 | D33 | LCD type | Open: I2C. GND: 4-bit parallel |
 | D40, D41 | Parallel LCD RS, E | LCD RW to GND |
 | D42–D45 | Parallel LCD D4–D7 | LCD D0–D3 unconnected |
@@ -90,13 +82,13 @@ If more than one is grounded, D3 takes priority over D4, and D4 over D14.
 | Open | GND | 2 |
 | GND | GND | 1.5 |
 
-A change must hold for 1 second. The unit then prints a line such as `BAUD 75 STOP 1.5` on the LCD, printer and ASCII output. The new timing applies once the line is idle. Nothing is printed for the setting at power-up.
+A change must hold for 1 second. The unit then prints a line such as `BAUD 75 STOP 1.5` on the LCD, printer and ASCII output. The new timing applies once the line is idle. At power-up the same kind of line is sent after 3 seconds, or just before the first character if one arrives sooner. On the LCD it replaces the second startup line.
 
 | Switch | When grounded |
 | --- | --- |
 | D8 local echo | Transmitted text also appears on the LCD, printer and ASCII output |
 | D11 double shift | Each LTRS or FIGS shift is sent twice |
-| D32 edit mode | The bottom LCD row becomes a transmit edit line |
+| D34 edit mode | The bottom LCD row becomes a transmit edit line |
 | D33 LCD type | 4-bit parallel LCD instead of I2C (read only at power-up) |
 
 ## Receiving, LCD and printer
@@ -132,7 +124,7 @@ The number pad assumes Num Lock is on. The keyboard’s Caps Lock light does not
 
 ## Transmit edit mode
 
-Ground D32 to compose a line on the bottom LCD row; nothing is sent until you press Enter. A line holds up to 80 characters and scrolls sideways.
+Ground D34 to compose a line on the bottom LCD row; nothing is sent until you press Enter. A line holds up to 80 characters and scrolls sideways.
 
 | Key | Action |
 | --- | --- |
@@ -165,7 +157,7 @@ Ground D7 to send `THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG 1234567890`.
 - It repeats if D7 is still grounded when it ends.
 - Any key stops it, and that key is not sent. To restart, release D7 and ground it again.
 - It does not start while another line is being sent.
-- It is not copied to the printer, ASCII output or LCD text area. In edit mode it shows on the edit row.
+- With local echo on, it is copied to the printer, LCD and ASCII output. In edit mode it also shows on the edit row.
 
 **Local echo** (D8 grounded) adds each transmitted character to the output as it goes out. If transmit is looped back to receive, each character appears twice.
 
@@ -202,7 +194,6 @@ These settings are near the top of the sketch. Upload again after changing one.
 | Figures appear as letters at the far end | Ground D11 to send shifts twice |
 | Nothing prints | BUSY on D31 and /STROBE on D30; an unconnected BUSY reads as busy |
 | Keyboard does nothing | PS/2 wiring and the 4.7 kΩ pull-ups |
-| Typing not transmitted | Edit mode may be on: press Enter or open D32 |
+| Typing not transmitted | Edit mode may be on: press Enter or open D34 |
 | Transmitted text not shown | Ground D8 for local echo |
-
 
