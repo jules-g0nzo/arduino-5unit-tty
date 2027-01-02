@@ -34,8 +34,8 @@
  *           Keyboard Ctrl+G sends BELL, Ctrl+E sends WRU
  *           Keyboard Up Arrow sends a Baudot NUL (code 0); it repeats while held
  *           Keyboard Down Arrow sends LF only (no CR)
- *           PIN_TEST low edge  -> sends the "quick brown fox" test message. It is not
- *                            echoed to the printer or the LCD text area. With the TX edit
+ *           PIN_TEST low edge  -> sends the "quick brown fox" test message. With local
+ *                            echo on it is echoed like other sent text. With the TX edit
  *                            line on, the test is shown there as it goes out (characters
  *                            already sent are inverted). Any key press stops the test and
  *                            flushes the unsent part; that key press is not typed or sent.
@@ -51,7 +51,7 @@
  * ASCII UART  9600 baud 8N1 on D16 (TX2, 5 V TTL level): the start-up message, the
  *           baud / stop bit lines, every decoded received character, and transmitted
  *           text while local echo is on (edit line or direct typing, each character
- *           as it goes out on TX). The test message is not sent to it.
+ *           as it goes out on TX, test message included).
  *
  * LCD       HD44780 (4-bit parallel or I2C) shows the same text as the printer,
  *           scrolls up on LF/newline and wraps at LCD_COLS. It never waits for the
@@ -94,7 +94,7 @@
  *   D9   STOP0 (pull-up, jumper to GND)  D10  STOP1 (pull-up, jumper to GND)
  *   D11  DBLSHIFT in (pull-up, switch to GND = send each shift code twice)
  *   D16  ASCII UART out (TX2, 9600 8N1)
- *   D32  EDIT in (pull-up, switch to GND = TX edit line on)
+ *   D34  EDIT in (pull-up, switch to GND = TX edit line on)
  *   D22-D29  Centronics data bit 0..7 (PORTA bits 0..7, one register write)
  *   D33  LCD MODE in (pull-up). Read once at power-up:
  *          open (default) = I2C LCD: D20 = SDA and D21 = SCL (plus 5 V and GND) through a
@@ -186,7 +186,7 @@ const uint8_t PIN_PS2_DATA = 18;        // PD3
 const uint8_t PIN_PS2_CLK  = 19;        // PD2 / INT2
 const uint8_t PIN_STROBE   = 30;        // PC7
 const uint8_t PIN_BUSY     = 31;        // PC6
-const uint8_t PIN_EDIT     = 32;        // hold LOW for the TX edit line
+const uint8_t PIN_EDIT     = 34;        // hold LOW for the TX edit line
 const uint8_t PIN_LCD_MODE = 33;        // open = I2C LCD, ground = 4-bit parallel LCD (read at power-up)
 const uint8_t PIN_LCD_RS   = 40;
 const uint8_t PIN_LCD_E    = 41;
@@ -215,6 +215,23 @@ volatile uint16_t bitTicks     = 5000;
 volatile uint16_t halfTicks    = 2500;
 volatile uint16_t txUnitThirds = 240;
 
+// Declared up here on purpose: the Arduino IDE inserts auto-generated function
+// prototypes before the first function, so any type used in a function's
+// parameter list must already be defined by then.
+struct Pulse { uint8_t pin; bool active; uint32_t start; };
+
+// ---------------------------- Current settings ---------------------------
+uint8_t setNow = 0;                      // setting in use: (baud index << 2) | stop index
+const char* const BAUD_NAMES[4] = { "50", "45.45", "75", "100" };
+const char* const STOP_NAMES[4] = { "1.5", "1", "2", "1.5" };
+
+static void statusText(char* out) {      // "BAUD x STOP y" (out needs 20 bytes)
+  strcpy(out, "BAUD ");
+  strcat(out, BAUD_NAMES[setNow >> 2]);
+  strcat(out, " STOP ");
+  strcat(out, STOP_NAMES[setNow & 3]);
+}
+
 // ---------------------------- ITA2 code tables ---------------------------
 // Index = 5-bit code (first transmitted bit = bit 0). 0 = no output.
 // BEL (0x07) and ENQ (0x05) mark the bell / WRU positions in the FIGS shift.
@@ -234,11 +251,6 @@ const uint8_t CODE_FIGS  = 27;
 const uint8_t CODE_LTRS  = 31;
 const uint8_t CODE_SPACE = 4;
 
-// Declared up here on purpose: the Arduino IDE inserts auto-generated function
-// prototypes before the first function, so any type used in a function's
-// parameter list must already be defined by then.
-struct Pulse { uint8_t pin; bool active; uint32_t start; };
-
 // ---- Line sending state (TX edit line after Enter, and the test message) ----------
 // A "line" is a run of characters fed into the TX queue by sendLineService(). Each
 // character entry carries a progress mark, so the TX interrupt can report how far the
@@ -252,7 +264,7 @@ volatile uint8_t sendSent = 0;           // items whose frame has started on the
 volatile uint8_t sendLineId = 0;         // identifies the current line; queue entries of older lines are ignored
 uint8_t sendShown = 0;                   // progress as last seen by the display code
 uint8_t sendView = 0;                    // first visible item of the send line
-bool    sendIsTest = false;              // this line is the test message: never echoed
+bool    sendIsTest = false;              // this line is the test message
 bool    sendAddLf = true;                // send LF after the CR
 #define SEND_NONE    0
 #define SEND_SENDING 1                   // being sent (queued or on the line)
@@ -707,6 +719,7 @@ static void bannerDraw(uint8_t row, const char* t) {   // left justified
   for (uint8_t i = 0; i < n; i++) lcd.write((uint8_t)t[i]);
 }
 
+static bool statusOnTop = false;
 static bool bannerService() {            // true if this pass was used
   if (!bnRows) return false;
   if (!bnClear) {
@@ -715,9 +728,19 @@ static bool bannerService() {            // true if this pass was used
     else return false;
   }
   uint8_t row = (bnClear & 1) ? 0 : 1;
+  // The settings line replaces the second row after it times out. If text arrives
+  // first, both rows are being cleared and the settings line goes on the top row.
+  // Either way the text position is left on the line after it.
+  bool status = (bnRows & 2) && (row == 0 ? (bnClear & 2) != 0 : !statusOnTop);
+  if (row == 0 && bnCol == 0) statusOnTop = status;
+  char line[20] = "";
+  if (status) statusText(line);
+  char c = (bnCol < strlen(line)) ? line[bnCol] : ' ';
   lcdHideCursor();
   if (bnCol == 0) lcd.setCursor(0, row);
-  lcd.write(' ');
+  lcd.write((uint8_t)c);
+  lcdBuf[row][bnCol] = c;
+  if (status && bnCol == 0 && row + 1 < lcdTextRows) { lcdRow = row + 1; lcdCol = 0; }
   if (++bnCol >= LCD_COLS) {
     bnCol = 0;
     bnClear &= ~(1 << row);
@@ -1011,7 +1034,29 @@ static void auxService() {
 }
 
 volatile bool lineFresh = true;          // true: nothing printed since the last line feed
+
+// Start-up settings line for the printer and the UART. Sent when the second banner
+// row times out, or just before the first character if one arrives sooner.
+// (The LCD copy is drawn by bannerService.)
+volatile bool startStatusSent = false;
+unsigned long startStatusFrom = 0;
+static void sendStartStatus() {
+  uint8_t sreg = SREG;
+  cli();
+  if (!startStatusSent) {
+    startStatusSent = true;
+    char line[20];
+    statusText(line);
+    for (const char* t = line; *t; t++) prnPush((uint8_t)*t);
+    prnPush('\r');
+    prnPush('\n');
+    auxText(line);
+    auxText("\r\n");
+  }
+  SREG = sreg;
+}
 static inline void outputChar(uint8_t c) {
+  if (!startStatusSent) sendStartStatus();
   if (c == '\n') lineFresh = true;
   else if (c >= 0x20) lineFresh = false;
   lcdPush((char)c);
@@ -1046,6 +1091,7 @@ static void handleRxCode(uint8_t code) {
   char ch = figsShiftRx ? FIGS[code] : LTRS[code];
   if (UNSHIFT_ON_SPACE && code == CODE_SPACE) figsShiftRx = false;
   if (ch == 0) return;                   // NUL
+  if (!startStatusSent) sendStartStatus();
   auxPush((uint8_t)ch);                  // the UART gets every decoded character
 
   if (ch == 0x07) {                      // BELL
@@ -1083,7 +1129,6 @@ volatile uint16_t txAcc = 0;
 bool figsShiftTx = false;                // shift state the encoder assumes the far end is in (as of the queue tail)
 volatile bool txWireFigs = false;        // shift state of the last code that actually started on the line
 uint16_t txSrcNext = 0;                  // progress mark for the next character entry (set by the line sender)
-bool     txNoEcho = false;               // true while the test message is being queued: entries get no echo tag
 
 static inline void txLine(uint8_t mark) {
   if (TX_INVERT) mark = !mark;
@@ -1253,7 +1298,7 @@ static void txSendAscii(uint8_t c) {
     txPushShift(needFigs ? CODE_FIGS : CODE_LTRS);
     figsShiftTx = needFigs;
   }
-  uint8_t tag = (!txNoEcho && (c >= 0x20 || c == '\r' || c == '\n')) ? c : 0;   // control codes and the test message are not echoed
+  uint8_t tag = (c >= 0x20 || c == '\r' || c == '\n') ? c : 0;   // other control codes are not echoed
   txPushEntry(code, tag, txSrcNext);
   if (UNSHIFT_ON_SPACE && code == CODE_SPACE) figsShiftTx = false;
 }
@@ -1288,9 +1333,7 @@ static void sendLineFeed() {
 }
 
 static void sendLineService() {
-  txNoEcho = sendIsTest;                 // the test message is never echoed
   sendLineFeed();
-  txNoEcho = false;
 }
 
 // Stop the line being sent (Ctrl+X, or any key while the test runs): stop feeding it
@@ -1338,6 +1381,15 @@ static void editModeService() {
   static bool     lastLevel = true;
   static uint32_t lastChange = 0;
   bool level = digitalRead(PIN_EDIT);
+#if DEBUG_SERIAL
+  static int8_t shownLevel = -1, shownMode = -1;     // report changes on the USB serial port
+  if (shownLevel != (int8_t)level || shownMode != (int8_t)editMode) {
+    shownLevel = level;
+    shownMode  = editMode;
+    Serial.print(F("D34=")); Serial.print((int)level);
+    Serial.print(F(" editMode=")); Serial.println((int)editMode);
+  }
+#endif
   if (level != lastLevel) {
     lastLevel = level;
     lastChange = millis();
@@ -1511,7 +1563,7 @@ static void ps2Handle(uint8_t b) {
 // A HIGH->LOW transition on PIN_TEST sends TEST_MESSAGE on the Baudot output.
 // Holding the line low does not repeat; release and press again to resend.
 // The test goes out through the same line sender as the TX edit line, so:
-//  * it is not echoed to the printer or the LCD text area,
+//  * with local echo on it is echoed to the printer, LCD and UART like other sent text,
 //  * with the edit line on it is shown there as it goes out (sent characters inverted),
 //  * any key press stops it and flushes what has not been sent yet (that key press is
 //    not typed or sent),
@@ -1546,11 +1598,8 @@ static void testService() {
 
 // ------------------------ Baud rate / stop bit selection ------------------
 #define SETTINGS_DEBOUNCE_MS 1000UL       // a new setting must hold this long
-uint8_t setNow = 0;                      // setting in use: (baud index << 2) | stop index
 uint8_t setCandidate = 0;
 unsigned long setSince = 0;
-const char* const BAUD_NAMES[4] = { "50", "45.45", "75", "100" };
-const char* const STOP_NAMES[4] = { "1.5", "1", "2", "1.5" };
 
 static uint8_t readSettings() {
   uint8_t baud = 0;                      // all open: 50 baud
@@ -1641,6 +1690,7 @@ void setup() {
 
   AUX_SERIAL.begin(AUX_BAUD, SERIAL_8N1);
   auxText(LCD_BANNER_TOP "\r\n" LCD_BANNER_SUB "\r\n");   // start-up message
+  startStatusFrom = millis();
 
   // Timer1 (RX) stopped until a start bit arrives
   TCCR1A = 0;
@@ -1684,6 +1734,7 @@ void loop() {
   uint8_t c;
   while (rawPop(c)) handleRxCode(c);     // first, so earlier text precedes a settings line
   updateBaud();
+  if (!startStatusSent && (uint32_t)(millis() - startStatusFrom) >= LCD_BANNER_MS) sendStartStatus();
 
   testService();
 #if EDIT_FEATURE
