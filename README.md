@@ -1,6 +1,6 @@
 # G0NZO RTTY user guide
 
-_27 December 2026_
+_02 Jan 2027_
 
 - [Overview and quick start](#overview-and-quick-start)
 - [Connections](#connections)
